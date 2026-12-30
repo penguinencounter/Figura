@@ -4,6 +4,8 @@ import net.minecraft.CrashReport;
 import net.minecraft.ReportedException;
 import net.minecraft.client.multiplayer.ClientPacketListener;
 import org.figuramc.figura.fsb_client.FSBClientEvents.ServerID;
+import org.figuramc.figura.fsb_client.transfers.ClientTransferRouter;
+import org.figuramc.fsb2.api.PlayerSession;
 import org.figuramc.fsb2.api.ProtocolSession;
 import org.figuramc.fsb2.api.config.ServerIdentification;
 import org.figuramc.fsb2.api.except.FSBStateException;
@@ -11,8 +13,12 @@ import org.figuramc.fsb2.api.packets.Packet;
 import org.figuramc.fsb2.api.packets.c2s.C2SHelloPacket;
 import org.figuramc.fsb2.api.packets.s2c.S2CHelloPacket;
 import org.figuramc.fsb2.api.packets.s2c.S2CReconfigurePacket;
+import org.figuramc.fsb2.api.transfer.TransferInbox;
+import org.figuramc.fsb2.api.transfer.TransferOutbox;
 import org.figuramc.fsb2.api.utils.FSBLogger;
+import org.figuramc.fsb2.api.utils.Scheduler;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -22,13 +28,16 @@ public class ClientSession extends ProtocolSession {
     public static final String INTEGRATED_SERVER_IP = "<local>";
     private static final Logger log = LoggerFactory.getLogger(ClientSession.class);
 
-    private final ClientPacketListener connection;
-    private final String srvIP;
-    private final String srvName;
+    public final ClientTransferRouter transfer = new ClientTransferRouter();
+    public final Scheduler scheduler = new Scheduler();
 
-    private volatile StateMachine state = StateMachine.HANDSHAKE;
-    private volatile long lastPacketTime;
-    private volatile ServerIdentification serverData = null;
+    private final ClientPacketListener connection;
+    final String srvIP;
+    final String srvName;
+
+    volatile StateMachine state = StateMachine.HANDSHAKE;
+    volatile long lastPacketTime;
+    volatile ServerIdentification serverData = null;
 
     public ClientSession(@NotNull FSBLogger logger, ClientPacketListener connection) {
         super(logger, connection, true);
@@ -41,6 +50,16 @@ public class ClientSession extends ProtocolSession {
             this.srvName = "integrated server";
         }
         this.configureEventHandlers();
+    }
+
+    @Override
+    public @Nullable TransferOutbox getOutbox(PlayerSession session, int networkTxID) {
+        return transfer.getOutbox(networkTxID);
+    }
+
+    @Override
+    public @Nullable TransferInbox getInbox(PlayerSession session, int networkTxID) {
+        return transfer.getInbox(networkTxID);
     }
 
     @Override
@@ -58,9 +77,8 @@ public class ClientSession extends ProtocolSession {
 
     private void configureEventHandlers() {
         try {
-            onReceive(S2CHelloPacket.REC, this::onHello);
-            onReceive(S2CReconfigurePacket.REC, this::onReconfigure);
-        } catch (FSBStateException e) {
+            new ClientPacketHandlers(this).setup();
+        } catch (RuntimeException e) {
             // We REALLY don't want these to fail. Be loud and obnoxious.
             // Mixiners: Just mixin to the handler functions please
             CrashReport oops = CrashReport.forThrowable(e, "configuring FSB session (client side)");
@@ -82,31 +100,6 @@ public class ClientSession extends ProtocolSession {
         logger.info("Disconnecting.");
         // TODO: announce disconnect to server
         state = StateMachine.INVISIBLE;
-    }
-
-    private void onHello(S2CHelloPacket packet, Object ignored) {
-        if (state != StateMachine.HANDSHAKE) return;
-        serverData = packet.serverId;
-        // TODO: Prompt user
-        FSBClientEvents.INSTANCE.SERVER_CONNECTED.dispatch(new ServerID(serverData, srvIP, srvName), this)
-                .thenAccept(policy -> {
-                    if (policy == null) {
-                        logger.warn("SERVER_CONNECTED event dispatch resulted in no result. defaulting to ASK, but one or more of your addons is broken");
-                        policy = ConnectionPolicyManager.ConnectionPolicy.ASK;
-                    }
-                    logger.info("target policy for '{}' is {}", srvName, policy);
-                    switch (policy) {
-                        case CONNECT -> connectAnnounce();
-                        case IGNORE -> state = StateMachine.INVISIBLE;
-                        case ASK -> state = StateMachine.USER_REQUIRED;
-                    }
-                });
-    }
-
-    private void onReconfigure(S2CReconfigurePacket packet, Object ignored) {
-        // We accept this packet in all states in order to display up-to-date information in the UI
-        serverData = packet.serverId;
-        FSBClientEvents.INSTANCE.SERVER_RECONFIGURED.dispatch(new ServerID(serverData, srvIP, srvName), this);
     }
 
     public ServerIdentification getServerData() {

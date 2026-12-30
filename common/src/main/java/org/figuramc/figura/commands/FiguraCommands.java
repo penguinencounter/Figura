@@ -49,6 +49,9 @@ public class FiguraCommands {
 
             // set avatar command
             root.then(AvatarManager.getCommand());
+
+            // fsb debug
+            root.then(FSBUploadCommand.getCommand());
         }
 
         // emoji list

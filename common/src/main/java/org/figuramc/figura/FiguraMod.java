@@ -85,6 +85,8 @@ public class FiguraMod {
     public static void tick() {
         pushProfiler("network");
         NetworkStuff.tick();
+        popPushProfiler("fsb");
+        FSBClient.tick();
         popPushProfiler("files");
         LocalAvatarLoader.tick();
         LocalAvatarFetcher.tick();
